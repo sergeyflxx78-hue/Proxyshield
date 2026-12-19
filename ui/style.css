@@ -1,0 +1,269 @@
+/* ProxyShield — тёмная тема в палитре 78port */
+
+@define-color bg #101014;
+@define-color bg_elev #16161b;
+@define-color line rgba(255, 255, 255, 0.09);
+@define-color text #f2f2ee;
+@define-color muted #9b9b95;
+@define-color accent #d4ff4f;
+@define-color accent_ink #0a0a08;
+@define-color danger #ff7b72;
+
+* {
+  outline-color: alpha(@accent, 0.6);
+}
+
+window,
+dialog {
+  background-color: @bg;
+  color: @text;
+}
+
+headerbar {
+  background-color: @bg_elev;
+  background-image: none;
+  border-bottom: 1px solid @line;
+  box-shadow: none;
+  min-height: 48px;
+}
+
+headerbar .title {
+  font-weight: 600;
+  font-size: 15px;
+}
+
+headerbar .subtitle {
+  color: @muted;
+  font-size: 12px;
+}
+
+button {
+  background-color: rgba(255, 255, 255, 0.06);
+  background-image: none;
+  border: 1px solid @line;
+  border-radius: 10px;
+  color: @text;
+  padding: 6px 14px;
+  box-shadow: none;
+  text-shadow: none;
+}
+
+button:hover {
+  background-color: rgba(255, 255, 255, 0.1);
+}
+
+button:active,
+button:checked {
+  background-color: rgba(212, 255, 79, 0.14);
+  border-color: alpha(@accent, 0.4);
+}
+
+button:disabled {
+  color: alpha(@muted, 0.6);
+  background-color: rgba(255, 255, 255, 0.03);
+}
+
+button.suggested-action {
+  background-color: @accent;
+  border-color: @accent;
+  color: @accent_ink;
+  font-weight: 600;
+}
+
+button.suggested-action:hover {
+  background-color: #e2ff7a;
+}
+
+button.destructive-action {
+  background-color: rgba(255, 123, 114, 0.16);
+  border-color: alpha(@danger, 0.5);
+  color: @danger;
+  font-weight: 600;
+}
+
+button.destructive-action:hover {
+  background-color: alpha(@danger, 0.28);
+}
+
+entry {
+  background-color: rgba(255, 255, 255, 0.05);
+  border: 1px solid @line;
+  border-radius: 10px;
+  color: @text;
+  padding: 6px 10px;
+  box-shadow: none;
+}
+
+entry:focus {
+  border-color: alpha(@accent, 0.6);
+}
+
+spinbutton {
+  background-color: rgba(255, 255, 255, 0.05);
+  border: 1px solid @line;
+  border-radius: 10px;
+  color: @text;
+}
+
+spinbutton entry {
+  background: none;
+  border: none;
+}
+
+combobox button {
+  padding: 5px 10px;
+}
+
+combobox arrow {
+  color: @muted;
+}
+
+notebook > header {
+  background-color: @bg;
+  border-bottom: 1px solid @line;
+  padding: 4px 12px;
+}
+
+notebook > header tab {
+  color: @muted;
+  padding: 8px 16px;
+  border-radius: 10px 10px 0 0;
+}
+
+notebook > header tab:checked {
+  color: @text;
+  box-shadow: inset 0 -2px @accent;
+}
+
+treeview.view {
+  background-color: @bg;
+  color: @text;
+  border: none;
+  font-size: 13px;
+}
+
+treeview.view:selected,
+treeview.view:selected:focus {
+  background-color: alpha(@accent, 0.14);
+  color: @text;
+}
+
+treeview.view header button {
+  background-color: @bg_elev;
+  border: none;
+  border-bottom: 1px solid @line;
+  border-radius: 0;
+  color: @muted;
+  font-weight: 600;
+  font-size: 12px;
+  padding: 8px 8px;
+}
+
+treeview.view header button:hover {
+  color: @text;
+  background-color: rgba(255, 255, 255, 0.05);
+}
+
+scrolledwindow {
+  border: none;
+}
+
+frame {
+  border: 1px solid @line;
+  border-radius: 14px;
+}
+
+frame > label {
+  color: @muted;
+  padding: 0 6px;
+}
+
+progressbar trough {
+  background-color: rgba(255, 255, 255, 0.06);
+  border-radius: 999px;
+  min-height: 6px;
+}
+
+progressbar progress {
+  background-color: @accent;
+  border-radius: 999px;
+  min-height: 6px;
+}
+
+switch {
+  background-color: rgba(255, 255, 255, 0.12);
+  border-radius: 999px;
+}
+
+switch:checked {
+  background-color: @accent;
+}
+
+switch slider {
+  background-color: @text;
+  border-radius: 999px;
+}
+
+textview,
+textview text {
+  background-color: #0c0c0f;
+  color: @text;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 12px;
+}
+
+separator {
+  background-color: @line;
+}
+
+label.dim {
+  color: @muted;
+}
+
+label.accent {
+  color: @accent;
+}
+
+label.danger {
+  color: @danger;
+}
+
+label.mono {
+  font-family: "JetBrains Mono", monospace;
+}
+
+label.h1 {
+  font-size: 20px;
+  font-weight: 700;
+}
+
+label.h2 {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.status-pill {
+  border-radius: 999px;
+  padding: 3px 12px;
+  font-size: 12px;
+  background-color: rgba(255, 255, 255, 0.07);
+  color: @muted;
+}
+
+.status-pill.active {
+  background-color: alpha(@accent, 0.16);
+  color: @accent;
+}
+
+.status-pill.failed {
+  background-color: alpha(@danger, 0.16);
+  color: @danger;
+}
+
+toolbar-box {
+  padding: 0;
+}
+
+toolbar-box button {
+  padding: 5px 12px;
+}

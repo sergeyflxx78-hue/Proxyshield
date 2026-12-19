@@ -1,0 +1,103 @@
+"""Модель прокси и связанные с ней типы."""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+
+PROTOCOLS = ("http", "socks4", "socks5")
+
+PROTOCOL_LABELS = {
+    "http": "HTTP",
+    "socks4": "SOCKS4",
+    "socks5": "SOCKS5",
+}
+
+ANONYMITY_LABELS = {
+    "elite": "Элитный",
+    "anonymous": "Анонимный",
+    "transparent": "Прозрачный",
+    "unknown": "Неизвестно",
+}
+
+STATUS_LABELS = {
+    True: "Работает",
+    False: "Не работает",
+    None: "Не проверен",
+}
+
+
+@dataclass
+class Proxy:
+    """Один прокси-сервер и результаты его последней проверки."""
+
+    host: str
+    port: int
+    protocol: str = "http"
+    source: str = ""
+
+    # Результаты проверки
+    alive: bool | None = None
+    latency_ms: float | None = None
+    exit_ip: str = ""
+    country: str = ""
+    city: str = ""
+    anonymity: str = "unknown"
+    error: str = ""
+    last_checked: float = 0.0
+
+    @property
+    def address(self) -> str:
+        return f"{self.host}:{self.port}"
+
+    @property
+    def key(self) -> str:
+        return f"{self.protocol}://{self.host}:{self.port}"
+
+    @property
+    def status_label(self) -> str:
+        return STATUS_LABELS[self.alive]
+
+    @property
+    def protocol_label(self) -> str:
+        return PROTOCOL_LABELS.get(self.protocol, self.protocol)
+
+    @property
+    def anonymity_label(self) -> str:
+        return ANONYMITY_LABELS.get(self.anonymity, self.anonymity)
+
+    @property
+    def latency_label(self) -> str:
+        if self.latency_ms is None:
+            return "—"
+        return f"{self.latency_ms:.0f} мс"
+
+    @property
+    def country_label(self) -> str:
+        if self.country and self.city:
+            return f"{self.country} · {self.city}"
+        return self.country or "—"
+
+    def to_dict(self) -> dict:
+        return {
+            "host": self.host,
+            "port": self.port,
+            "protocol": self.protocol,
+            "source": self.source,
+            "alive": self.alive,
+            "latency_ms": self.latency_ms,
+            "exit_ip": self.exit_ip,
+            "country": self.country,
+            "city": self.city,
+            "anonymity": self.anonymity,
+            "error": self.error,
+            "last_checked": self.last_checked,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Proxy":
+        known = {f for f in cls.__dataclass_fields__}  # type: ignore[attr-defined]
+        return cls(**{k: v for k, v in data.items() if k in known})
+
+    def touch(self) -> None:
+        self.last_checked = time.time()
