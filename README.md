@@ -24,9 +24,12 @@
 ## Запуск
 
 ```bash
-./run.sh          # или
+./install.sh     # один раз: проверит зависимости и создаст ярлыки в меню и на рабочем столе
+./run.sh         # или
 python3 app.py
 ```
+
+`install.sh` понимает `--no-deps` (не ставить системные пакеты) и `--no-shortcut` (не создавать ярлыки).
 
 Данные хранятся в `~/.config/proxyshield/` (`proxies.json`, `settings.json`).
 
