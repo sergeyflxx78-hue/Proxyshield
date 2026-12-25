@@ -17,7 +17,7 @@ import time
 
 from core.checker import check_many, enrich_countries
 from core.local_proxy import STRATEGIES, LocalProxyServer, ProxyPool
-from core.models import Proxy
+from core.models import MAX_LATENCY_MS, Proxy
 from core.sources import fetch_all
 from core.store import load_proxies, load_settings, save_proxies, save_settings
 
@@ -43,7 +43,8 @@ def cmd_fetch(args) -> int:
         print(f"[{done}/{total}] {name}{tail}{err}")
 
     found = fetch_all(progress=progress)
-    proxies = _filter(list(found.values()), args.protocol)
+    # Медленные серверы (задержка >= MAX_LATENCY_MS) в список не добавляются.
+    proxies = [p for p in _filter(list(found.values()), args.protocol) if not p.is_too_slow]
     save_proxies(proxies)
     print(f"Итого уникальных: {len(proxies)} за {time.monotonic() - started:.1f} с")
     return 0
@@ -68,7 +69,11 @@ def cmd_check(args) -> int:
         print(f"[{done}/{total}] {mark} {proxy.protocol}://{proxy.address} {extra}")
 
     check_many(proxies, workers=args.workers, timeout=args.timeout, progress=progress)
-    alive = [p for p in proxies if p.alive]
+    # Задержка измерена: серверы с задержкой >= MAX_LATENCY_MS в список не добавляются.
+    slow = [p for p in proxies if p.is_too_slow]
+    if slow:
+        all_proxies = [p for p in all_proxies if not p.is_too_slow]
+    alive = [p for p in proxies if p.alive and not p.is_too_slow]
     if alive:
         print("Геолокация exit-IP…")
         enrich_countries(alive)
@@ -76,6 +81,7 @@ def cmd_check(args) -> int:
     print(
         f"Готово за {time.monotonic() - started:.1f} с: "
         f"живых {len(alive)} из {len(proxies)}"
+        + (f", удалено по задержке (≥{MAX_LATENCY_MS} мс): {len(slow)}" if slow else "")
     )
     return 0
 
@@ -83,7 +89,7 @@ def cmd_check(args) -> int:
 def cmd_list(args) -> int:
     proxies = _filter(_load(), args.protocol)
     if args.alive_only:
-        proxies = [p for p in proxies if p.alive is True]
+        proxies = [p for p in proxies if p.alive is True and not p.is_too_slow]
     proxies.sort(key=lambda p: (p.alive is not True, p.latency_ms or 9999))
     for p in proxies[: args.limit or len(proxies)]:
         print(
@@ -97,7 +103,7 @@ def cmd_serve(args) -> int:
     settings = load_settings()
     proxies = _load()
     pool_items = [p for p in proxies if p.alive is True] if args.alive_only else proxies
-    pool_items = [p for p in pool_items if p.alive is not False]
+    pool_items = [p for p in pool_items if p.alive is not False and not p.is_too_slow]
     if not pool_items:
         print("Нет прокси для пула: выполните fetch/check или запустите без --alive-only")
         return 1

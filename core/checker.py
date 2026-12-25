@@ -164,7 +164,7 @@ def enrich_countries(proxies, timeout: float = 8.0, max_requests: int = 10) -> i
     """
     by_ip: dict[str, list[Proxy]] = {}
     for proxy in proxies:
-        if proxy.alive and proxy.exit_ip:
+        if proxy.alive and proxy.exit_ip and not proxy.is_too_slow:
             by_ip.setdefault(proxy.exit_ip, []).append(proxy)
     if not by_ip:
         return 0

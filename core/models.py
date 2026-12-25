@@ -7,6 +7,9 @@ from dataclasses import dataclass, field
 
 PROTOCOLS = ("http", "socks4", "socks5")
 
+# Серверы с задержкой не ниже этого порога в список не добавляются.
+MAX_LATENCY_MS = 1500
+
 PROTOCOL_LABELS = {
     "http": "HTTP",
     "socks4": "SOCKS4",
@@ -71,6 +74,16 @@ class Proxy:
         if self.latency_ms is None:
             return "—"
         return f"{self.latency_ms:.0f} мс"
+
+    @property
+    def is_too_slow(self) -> bool:
+        """True, если задержка сервера известна и >= MAX_LATENCY_MS.
+
+        Такой сервер при добавлении в список (загрузка, проверка, кэш,
+        пул туннеля) отбрасывается и в список не попадает. Сервер без
+        измеренной задержки (``latency_ms is None``) порогу не подпадает.
+        """
+        return self.latency_ms is not None and self.latency_ms >= MAX_LATENCY_MS
 
     @property
     def country_label(self) -> str:

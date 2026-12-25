@@ -14,7 +14,7 @@ from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 
 from core.checker import check_many, enrich_countries  # noqa: E402
 from core.local_proxy import STRATEGIES, LocalProxyServer, ProxyPool, ServerThread  # noqa: E402
-from core.models import Proxy  # noqa: E402
+from core.models import MAX_LATENCY_MS, Proxy  # noqa: E402
 from core.sources import fetch_all  # noqa: E402
 from core.store import load_proxies, load_settings, save_proxies, save_settings  # noqa: E402
 
@@ -440,11 +440,11 @@ class ProxyShieldWindow(Gtk.ApplicationWindow):
         items = list(self.proxies.values())
         mode = self.filter_mode
         if mode == "alive":
-            items = [p for p in items if p.alive is True]
+            items = [p for p in items if p.alive is True and not p.is_too_slow]
         elif mode == "dead":
             items = [p for p in items if p.alive is False]
         elif mode == "elite":
-            items = [p for p in items if p.alive is True and p.anonymity == "elite"]
+            items = [p for p in items if p.alive is True and p.anonymity == "elite" and not p.is_too_slow]
         elif mode == "unchecked":
             items = [p for p in items if p.alive is None]
         query = self.search_text.strip().lower()
@@ -487,7 +487,7 @@ class ProxyShieldWindow(Gtk.ApplicationWindow):
 
     def _update_counts(self) -> None:
         total = len(self.proxies)
-        alive = sum(1 for p in self.proxies.values() if p.alive is True)
+        alive = sum(1 for p in self.proxies.values() if p.alive is True and not p.is_too_slow)
         shown = len(self.store)
         self.counts_label.set_text(f"Всего: {total} · живых: {alive} · в списке: {shown}")
 
@@ -555,6 +555,7 @@ class ProxyShieldWindow(Gtk.ApplicationWindow):
 
         def worker():
             added = 0
+            skipped_slow = 0
 
             def progress(done, total, name, count, error):
                 self._post(self._on_fetch_progress, done, total, name, count, error)
@@ -562,11 +563,15 @@ class ProxyShieldWindow(Gtk.ApplicationWindow):
             try:
                 found = fetch_all(progress=progress)
                 for key, proxy in found.items():
+                    # Медленные серверы (задержка >= MAX_LATENCY_MS) в список не добавляются.
+                    if proxy.is_too_slow:
+                        skipped_slow += 1
+                        continue
                     if key not in self.proxies:
                         self.proxies[key] = proxy
                         added += 1
                 save_proxies(list(self.proxies.values()))
-                self._post(self._on_fetch_done, added, len(found))
+                self._post(self._on_fetch_done, added, len(found), skipped_slow)
             except Exception as exc:
                 self._post(self._on_fetch_error, str(exc))
 
@@ -579,10 +584,13 @@ class ProxyShieldWindow(Gtk.ApplicationWindow):
         self.message_label.set_text(f"[{done}/{total}] {name}{suffix}{err}")
         return False
 
-    def _on_fetch_done(self, added: int, found: int) -> bool:
+    def _on_fetch_done(self, added: int, found: int, skipped_slow: int = 0) -> bool:
         self._set_busy(False)
         self.populate()
-        self.message_label.set_text(f"Добавлено новых: {added} (найдено уникальных: {found})")
+        text = f"Добавлено новых: {added} (найдено уникальных: {found})"
+        if skipped_slow:
+            text += f" · отброшено по задержке (≥{MAX_LATENCY_MS} мс): {skipped_slow}"
+        self.message_label.set_text(text)
         return False
 
     def _on_fetch_error(self, error: str) -> bool:
@@ -619,6 +627,7 @@ class ProxyShieldWindow(Gtk.ApplicationWindow):
         timeout = float(self.settings.get("check_timeout", 8))
 
         def worker():
+            removed_slow = 0
             try:
                 check_many(
                     proxies,
@@ -629,13 +638,19 @@ class ProxyShieldWindow(Gtk.ApplicationWindow):
                     ),
                     should_stop=self._stop_event.is_set,
                 )
-                alive = [p for p in proxies if p.alive]
+                # Задержка измерена: серверы с задержкой >= MAX_LATENCY_MS
+                # в список не добавляются — убираем их из списка и кэша.
+                slow_keys = [p.key for p in proxies if p.is_too_slow]
+                for key in slow_keys:
+                    self.proxies.pop(key, None)
+                removed_slow = len(slow_keys)
+                alive = [p for p in proxies if p.alive and not p.is_too_slow]
                 if alive and not self._stop_event.is_set():
                     self._post(self._set_message, "Геолокация exit-IP…")
                     enrich_countries(alive)
                 save_proxies(list(self.proxies.values()))
             finally:
-                self._post(self._on_check_finished, len(proxies))
+                self._post(self._on_check_finished, len(proxies), removed_slow)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -651,11 +666,14 @@ class ProxyShieldWindow(Gtk.ApplicationWindow):
         self.message_label.set_text(f"[{done}/{total}] {mark} {proxy.address} {extra}")
         return False
 
-    def _on_check_finished(self, checked: int) -> bool:
+    def _on_check_finished(self, checked: int, removed_slow: int = 0) -> bool:
         self._set_busy(False)
         self.populate()
-        alive = sum(1 for p in self.proxies.values() if p.alive is True)
-        self.message_label.set_text(f"Проверено: {checked} · живых в кэше: {alive}")
+        alive = sum(1 for p in self.proxies.values() if p.alive is True and not p.is_too_slow)
+        text = f"Проверено: {checked} · живых в кэше: {alive}"
+        if removed_slow:
+            text += f" · удалено по задержке (≥{MAX_LATENCY_MS} мс): {removed_slow}"
+        self.message_label.set_text(text)
         self._update_tunnel_button()
         return False
 
@@ -691,14 +709,14 @@ class ProxyShieldWindow(Gtk.ApplicationWindow):
     def _update_tunnel_button(self) -> None:
         if self.server_thread is not None:
             return
-        alive = sum(1 for p in self.proxies.values() if p.alive is True)
+        alive = sum(1 for p in self.proxies.values() if p.alive is True and not p.is_too_slow)
         self.tunnel_btn.set_sensitive(alive > 0)
         self.tunnel_btn.set_tooltip_text(
             "" if alive else "Сначала загрузите и проверьте прокси на вкладке «Прокси»"
         )
 
     def _start_tunnel(self) -> None:
-        alive = [p for p in self.proxies.values() if p.alive is True]
+        alive = [p for p in self.proxies.values() if p.alive is True and not p.is_too_slow]
         if not alive:
             self._dialog("Нет проверенных прокси", "Сначала загрузите и проверьте прокси.")
             return

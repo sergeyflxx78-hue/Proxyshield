@@ -55,7 +55,8 @@ def _atomic_write_json(path: Path, data) -> None:
 
 
 def save_proxies(proxies) -> None:
-    _atomic_write_json(proxies_path(), [p.to_dict() for p in proxies])
+    # Медленные серверы (задержка >= MAX_LATENCY_MS) в список не добавляются.
+    _atomic_write_json(proxies_path(), [p.to_dict() for p in proxies if not p.is_too_slow])
 
 
 def load_proxies() -> list[Proxy]:
@@ -65,7 +66,8 @@ def load_proxies() -> list[Proxy]:
     try:
         with path.open(encoding="utf-8") as fh:
             data = json.load(fh)
-        return [Proxy.from_dict(item) for item in data]
+        # Отбрасываем медленные серверы, попавшие в старый кэш.
+        return [p for p in (Proxy.from_dict(item) for item in data) if not p.is_too_slow]
     except (OSError, ValueError, TypeError):
         return []
 

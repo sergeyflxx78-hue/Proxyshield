@@ -33,7 +33,8 @@ class ProxyPool:
     """Пул прокси с ротацией и отбраковкой неработающих."""
 
     def __init__(self, proxies, strategy: str = "round_robin", max_failures: int = 3):
-        self._items = [p for p in proxies if p.alive is not False]
+        # Медленные серверы (задержка >= MAX_LATENCY_MS) в пул не попадают.
+        self._items = [p for p in proxies if p.alive is not False and not p.is_too_slow]
         self.strategy = strategy if strategy in STRATEGIES else "round_robin"
         self.max_failures = max_failures
         self._index = 0

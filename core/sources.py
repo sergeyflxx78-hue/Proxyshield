@@ -67,7 +67,10 @@ def parse_lines(text: str, protocol: str, source: str) -> list[Proxy]:
             continue
         if not (0 < port < 65536):
             continue
-        result.append(Proxy(host=host.strip("[]"), port=port, protocol=protocol, source=source))
+        proxy = Proxy(host=host.strip("[]"), port=port, protocol=protocol, source=source)
+        # При добавлении в список учитывается задержка: >= MAX_LATENCY_MS — пропуск.
+        if not proxy.is_too_slow:
+            result.append(proxy)
     return result
 
 
@@ -94,6 +97,8 @@ def fetch_all(progress=None, timeout: float = 20.0) -> dict[str, Proxy]:
             error = ""
             try:
                 for proxy in future.result():
+                    if proxy.is_too_slow:
+                        continue
                     if proxy.key not in found:
                         found[proxy.key] = proxy
                         count += 1
