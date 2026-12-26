@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import queue
+import shutil
+import subprocess
 import threading
 import time
+from pathlib import Path
 
 import gi
 
@@ -33,6 +36,62 @@ _ANON_ORDER = {"elite": 0, "anonymous": 1, "unknown": 2, "transparent": 3}
 _STATUS_ORDER = {True: 0, None: 1, False: 2}
 
 
+def _firefox_profile_dir() -> Path:
+    """Каталог отдельного профиля Firefox для запуска через туннель.
+
+    Основной профиль пользователя не затрагивается. Для snap-Firefox
+    профиль должен лежать в snap-домашнем каталоге, иначе песочница
+    такой путь не увидит; для обычной сборки — в ~/.mozilla.
+    """
+    home = Path.home()
+    parents = (
+        home / "snap" / "firefox" / "common" / ".mozilla" / "firefox",
+        home / ".var" / "app" / "org.mozilla.firefox" / ".mozilla" / "firefox",
+        home / ".mozilla" / "firefox",
+    )
+    for parent in parents:
+        if parent.is_dir():
+            return parent / "proxyshield.default"
+    return parents[-1] / "proxyshield.default"
+
+
+def _firefox_user_js(socks_port: int, http_port: int) -> str:
+    """user.js для выделенного профиля: весь трафик — на локальный туннель."""
+    lines = [
+        'user_pref("network.proxy.type", 1);',
+        'user_pref("network.proxy.no_proxies_on", "localhost,127.0.0.0/8,::1");',
+        # Прямой выход при ошибке прокси запрещён: это и есть kill-switch.
+        'user_pref("network.proxy.failover_direct_on_errors", false);',
+    ]
+    if http_port:
+        lines += [
+            'user_pref("network.proxy.http", "127.0.0.1");',
+            f'user_pref("network.proxy.http_port", {int(http_port)});',
+            'user_pref("network.proxy.ssl", "127.0.0.1");',
+            f'user_pref("network.proxy.ssl_port", {int(http_port)});',
+            'user_pref("network.proxy.share_proxy_settings", true);',
+        ]
+    else:
+        lines += [
+            'user_pref("network.proxy.socks", "127.0.0.1");',
+            f'user_pref("network.proxy.socks_port", {int(socks_port)});',
+            'user_pref("network.proxy.socks_version", 5);',
+            'user_pref("network.proxy.socks_remote_dns", true);',
+        ]
+    return "\n".join(lines) + "\n"
+
+
+def _firefox_profile_running(profile: Path) -> bool:
+    needle = str(profile).encode()
+    for cmdline in Path("/proc").glob("[0-9]*/cmdline"):
+        try:
+            if needle in cmdline.read_bytes():
+                return True
+        except OSError:
+            continue
+    return False
+
+
 class ProxyShieldWindow(Gtk.ApplicationWindow):
     def __init__(self, app: Gtk.Application):
         super().__init__(application=app, title="ProxyShield")
@@ -53,6 +112,7 @@ class ProxyShieldWindow(Gtk.ApplicationWindow):
         self._loading_widgets = True
         self._search_source = 0
         self.server_thread: ServerThread | None = None
+        self._pending_firefox = False
         self._ui_queue: queue.Queue = queue.Queue()
 
         self._build_header()
@@ -266,6 +326,14 @@ class ProxyShieldWindow(Gtk.ApplicationWindow):
         self.copy_btn.connect("clicked", self._on_copy_env)
         grid.attach(self.copy_btn, 0, len(rows), 2, 1)
 
+        self.firefox_btn = Gtk.Button(label="Открыть Firefox через туннель")
+        self.firefox_btn.set_tooltip_text(
+            "Запустить туннель (если выключен) и открыть Firefox отдельным профилем, "
+            "направленным на локальный прокси. Настройки основного профиля не меняются"
+        )
+        self.firefox_btn.connect("clicked", self._on_firefox_clicked)
+        grid.attach(self.firefox_btn, 0, len(rows) + 1, 2, 1)
+
         outer.pack_start(frame, False, False, 0)
 
         log_frame = Gtk.Frame(label="Журнал туннеля")
@@ -327,7 +395,10 @@ class ProxyShieldWindow(Gtk.ApplicationWindow):
             "3. Вкладка «Туннель» → настройте порты и стратегию → «Запустить туннель».\n"
             "4. Направьте приложение на SOCKS5 127.0.0.1:1080 (рекомендуется, "
             "с удалённым DNS) или HTTP 127.0.0.1:8080. Кнопка на вкладке «Туннель» "
-            "копирует готовые переменные окружения.\n\n"
+            "копирует готовые переменные окружения.\n"
+            "   Кнопка «Открыть Firefox через туннель» сама поднимает туннель и открывает "
+            "Firefox отдельным профилем, уже направленным на локальный прокси — "
+            "настройки вашего основного профиля браузера не меняются.\n\n"
             "<b>Проверка командой curl</b>\n"
             "<tt>curl -x socks5h://127.0.0.1:1080 https://api.ipify.org</tt>\n\n"
             "<b>Важно о безопасности</b>\n"
@@ -715,11 +786,11 @@ class ProxyShieldWindow(Gtk.ApplicationWindow):
             "" if alive else "Сначала загрузите и проверьте прокси на вкладке «Прокси»"
         )
 
-    def _start_tunnel(self) -> None:
+    def _start_tunnel(self) -> bool:
         alive = [p for p in self.proxies.values() if p.alive is True and not p.is_too_slow]
         if not alive:
             self._dialog("Нет проверенных прокси", "Сначала загрузите и проверьте прокси.")
-            return
+            return False
         settings = self._collect_settings()
         pool = ProxyPool(alive, strategy=settings["strategy"])
         server = LocalProxyServer(
@@ -739,6 +810,7 @@ class ProxyShieldWindow(Gtk.ApplicationWindow):
         self.tunnel_btn.set_sensitive(False)
         self.tunnel_pill.set_text("Запуск…")
         self.server_thread.start()
+        return True
 
     def _stop_tunnel(self) -> None:
         if self.server_thread is not None:
@@ -754,9 +826,13 @@ class ProxyShieldWindow(Gtk.ApplicationWindow):
         self.tunnel_pill.set_text("Туннель активен")
         self.tunnel_pill.get_style_context().add_class("active")
         self.tunnel_pill.get_style_context().remove_class("failed")
+        if self._pending_firefox:
+            self._pending_firefox = False
+            self._launch_firefox()
         return False
 
     def _tunnel_stopped(self) -> bool:
+        self._pending_firefox = False
         self.server_thread = None
         self.tunnel_btn.set_label("Запустить туннель")
         self.tunnel_pill.set_text("Туннель выключен")
@@ -768,6 +844,7 @@ class ProxyShieldWindow(Gtk.ApplicationWindow):
         return False
 
     def _tunnel_error(self, error: str) -> bool:
+        self._pending_firefox = False
         self.tunnel_pill.set_text("Ошибка")
         self.tunnel_pill.get_style_context().add_class("failed")
         self._log("error", f"Не удалось запустить туннель: {error}")
@@ -786,6 +863,58 @@ class ProxyShieldWindow(Gtk.ApplicationWindow):
             ]
         self._copy("\n".join(lines) + "\n")
         self._log("info", "Переменные окружения скопированы в буфер обмена")
+
+    def _on_firefox_clicked(self, _button) -> None:
+        if self.server_thread is not None:
+            self._launch_firefox()
+            return
+        # Туннель выключен: запускаем его и открываем Firefox, когда поднимется.
+        self._pending_firefox = True
+        if not self._start_tunnel():
+            self._pending_firefox = False
+
+    def _launch_firefox(self) -> None:
+        binary = shutil.which("firefox")
+        if not binary:
+            self._dialog("Firefox не найден", "Исполняемый файл firefox не найден в PATH.")
+            return
+        if self.server_thread is not None:
+            socks_port = self.server_thread.server.socks_port
+            http_port = self.server_thread.server.http_port
+        else:
+            settings = self._collect_settings()
+            socks_port = settings["socks_port"]
+            http_port = settings["http_port"]
+        profile = _firefox_profile_dir()
+        try:
+            profile.mkdir(parents=True, exist_ok=True)
+            (profile / "user.js").write_text(
+                _firefox_user_js(socks_port, http_port), encoding="utf-8"
+            )
+            if not _firefox_profile_running(profile):
+                # Убираем замок от упавшего экземпляра, иначе Firefox покажет
+                # диалог «профиль уже используется».
+                for name in (".parentlock", "lock"):
+                    try:
+                        (profile / name).unlink()
+                    except OSError:
+                        pass
+            subprocess.Popen(
+                [binary, "--profile", str(profile)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            self._log("error", f"Не удалось запустить Firefox: {exc}")
+            self._dialog("Не удалось запустить Firefox", str(exc))
+            return
+        self._log(
+            "info",
+            "Firefox запущен через туннель (отдельный профиль ProxyShield; "
+            "настройки основного профиля не изменены)",
+        )
+        self.message_label.set_text("Firefox запущен через туннель")
 
     # -------------------------------------------------------------- window
 
