@@ -154,6 +154,16 @@ class ProxyShieldWindow(Gtk.ApplicationWindow):
         self.tunnel_btn.connect("clicked", self._on_tunnel_button)
         header.pack_end(self.tunnel_btn)
 
+        # Дублирует кнопку на вкладке «Туннель»: в шапке она видна сразу,
+        # без переключения вкладок (по умолчанию открывается «Прокси»).
+        self.firefox_header_btn = Gtk.Button(label="Firefox через туннель")
+        self.firefox_header_btn.set_tooltip_text(
+            "Запустить туннель (если выключен) и открыть Firefox отдельным профилем, "
+            "направленным на локальный прокси. Настройки основного профиля не меняются"
+        )
+        self.firefox_header_btn.connect("clicked", self._on_firefox_clicked)
+        header.pack_end(self.firefox_header_btn)
+
         self.tunnel_pill = Gtk.Label(label="Туннель выключен")
         self.tunnel_pill.get_style_context().add_class("status-pill")
         header.pack_end(self.tunnel_pill)
