@@ -8,7 +8,7 @@ import socket
 import ssl
 import time
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 from .models import Proxy
 from .upstream import UpstreamError, open_tunnel
@@ -53,12 +53,20 @@ def _tls(sock: socket.socket, host: str) -> ssl.SSLSocket:
 def get_real_ip(timeout: float = 6.0) -> str:
     """Внешний IP без прокси — нужен, чтобы распознать «прозрачные» прокси."""
     raw = socket.create_connection((IPIFY_HOST, 443), timeout=timeout)
+    tls: ssl.SSLSocket | None = None
     try:
         tls = _tls(raw, IPIFY_HOST)
         _status, body = _http_get(tls, IPIFY_HOST, "/?format=json")
         return str(json.loads(body).get("ip", ""))
     finally:
-        raw.close()
+        # После успешного wrap_socket fd принадлежит TLS-сокету, raw уже
+        # detached; закрытие обоих идемпотентно и безопасно при ошибке wrap.
+        for sock in (tls, raw):
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
 
 
 def _exit_ip(proxy: Proxy, timeout: float) -> str:
@@ -88,6 +96,8 @@ def _exit_ip(proxy: Proxy, timeout: float) -> str:
 def _anonymity(proxy: Proxy, real_ip: str, timeout: float) -> str:
     if real_ip and proxy.exit_ip == real_ip:
         return "transparent"
+    sock: socket.socket | None = None
+    tls: ssl.SSLSocket | None = None
     try:
         sock = open_tunnel(proxy, HEADERS_HOST, 443, timeout)
         tls = _tls(sock, HEADERS_HOST)
@@ -97,6 +107,13 @@ def _anonymity(proxy: Proxy, real_ip: str, timeout: float) -> str:
     except Exception:
         # не смогли проверить заголовки, но IP уже не наш -> считаем анонимным
         return "anonymous" if proxy.exit_ip and proxy.exit_ip != real_ip else "unknown"
+    finally:
+        for s in (tls, sock):
+            if s is not None:
+                try:
+                    s.close()
+                except OSError:
+                    pass
 
 
 def check_proxy(proxy: Proxy, real_ip: str = "", timeout: float = 8.0) -> Proxy:
@@ -139,21 +156,29 @@ def check_many(
 
     done = 0
     finished: list[Proxy] = []
-    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-        futures = [pool.submit(check_proxy, p, real_ip, timeout) for p in items]
-        for future in as_completed(futures):
+    pool = ThreadPoolExecutor(max_workers=max(1, workers))
+    try:
+        pending = {pool.submit(check_proxy, p, real_ip, timeout) for p in items}
+        while pending:
+            # Опрашиваем should_stop каждые 0.2 с: прежний as_completed не
+            # замечал остановку, пока не завершится очередная проверка,
+            # а выход из with-блока затем ждал все запущенные потоки.
+            completed, pending = wait(pending, timeout=0.2, return_when=FIRST_COMPLETED)
             if should_stop and should_stop():
-                for f in futures:
+                for f in pending:
                     f.cancel()
                 break
-            try:
-                proxy = future.result()
-            except Exception:
-                continue
-            done += 1
-            finished.append(proxy)
-            if progress:
-                progress(done, len(items), proxy)
+            for future in completed:
+                try:
+                    proxy = future.result()
+                except Exception:
+                    continue
+                done += 1
+                finished.append(proxy)
+                if progress:
+                    progress(done, len(items), proxy)
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
     return finished
 
 

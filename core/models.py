@@ -109,8 +109,51 @@ class Proxy:
 
     @classmethod
     def from_dict(cls, data: dict) -> "Proxy":
+        if not isinstance(data, dict):
+            raise ValueError("запись прокси не является объектом")
         known = {f for f in cls.__dataclass_fields__}  # type: ignore[attr-defined]
-        return cls(**{k: v for k, v in data.items() if k in known})
+        values = {k: v for k, v in data.items() if k in known}
+
+        host = str(values.get("host") or "").strip()
+        port_raw = values.get("port")
+        if not host or isinstance(port_raw, bool):
+            raise ValueError("некорректный адрес прокси")
+        try:
+            port = int(port_raw)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("некорректный порт прокси") from exc
+        if not 0 < port < 65536:
+            raise ValueError("порт прокси вне диапазона")
+        protocol = values.get("protocol", "http")
+        if protocol not in PROTOCOLS:
+            raise ValueError(f"неизвестный протокол прокси: {protocol!r}")
+
+        latency = values.get("latency_ms")
+        if latency is not None:
+            if isinstance(latency, bool):
+                raise ValueError("некорректная задержка прокси")
+            try:
+                latency = float(latency)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("некорректная задержка прокси") from exc
+            if latency < 0:
+                raise ValueError("задержка прокси не может быть отрицательной")
+        alive = values.get("alive")
+        if alive not in (True, False, None):
+            raise ValueError("некорректный статус прокси")
+
+        for field_name in ("source", "exit_ip", "country", "city", "anonymity", "error"):
+            raw = values.get(field_name)
+            values[field_name] = "" if raw is None else str(raw)
+        if values["anonymity"] not in ANONYMITY_LABELS:
+            values["anonymity"] = "unknown"
+        try:
+            values["last_checked"] = float(values.get("last_checked") or 0.0)
+        except (TypeError, ValueError):
+            values["last_checked"] = 0.0
+
+        values.update(host=host, port=port, protocol=protocol, latency_ms=latency, alive=alive)
+        return cls(**values)
 
     def touch(self) -> None:
         self.last_checked = time.time()

@@ -50,15 +50,20 @@ class ProxyPool:
     def available(self) -> list[Proxy]:
         return [p for p in self._items if p.key not in self._banned]
 
-    async def pick(self) -> Proxy | None:
+    async def pick(self, exclude=None) -> Proxy | None:
+        excluded = exclude or frozenset()
         async with self._lock:
-            items = self.available
+            items = [p for p in self.available if p.key not in excluded]
             if not items:
                 return None
             if self.strategy == "random":
                 return random.choice(items)
             if self.strategy == "sticky":
-                if self._sticky is None or self._sticky.key in self._banned:
+                if (
+                    self._sticky is None
+                    or self._sticky.key in self._banned
+                    or self._sticky.key in excluded
+                ):
                     self._sticky = min(items, key=lambda p: p.latency_ms or 9999)
                 return self._sticky
             if self.strategy == "best":
@@ -173,10 +178,15 @@ class LocalProxyServer:
     async def _open_upstream(self, host: str, port: int):
         """Пробует прокси из пула до первого успешного (failover)."""
         loop = asyncio.get_running_loop()
+        tried: set[str] = set()
         for _ in range(max(1, self.attempts)):
-            proxy = await self.pool.pick()
+            # Не пробуем один и тот же прокси несколько раз в рамках одного
+            # соединения: при стратегиях best/sticky/random пул иначе вернёт
+            # только что провалившийся сервер, и failover не сработает.
+            proxy = await self.pool.pick(exclude=tried)
             if proxy is None:
                 break
+            tried.add(proxy.key)
             try:
                 def _connect(p=proxy):
                     target = host
@@ -252,10 +262,13 @@ class LocalProxyServer:
             await writer.drain()
             return
 
-        if self.https_only and port == 80:
+        if self.https_only and port not in (443, 8443):
             writer.write(b"\x05\x02\x00\x01\x00\x00\x00\x00\x00\x00")  # not allowed
             await writer.drain()
-            self._emit("warn", f"Заблокирован незашифрованный порт 80 → {host} (режим «Только HTTPS»)")
+            self._emit(
+                "warn",
+                f"Заблокирован порт {port} → {host} (режим «Только HTTPS»: только 443/8443)",
+            )
             return
 
         upstream = await self._open_upstream(host, port)
