@@ -85,6 +85,25 @@ class Proxy:
         """
         return self.latency_ms is not None and self.latency_ms >= MAX_LATENCY_MS
 
+    def unusable_reason(self) -> str | None:
+        """Причина, по которой сервер не должен попадать в список/кэш.
+
+        ``"dead"`` — сервер проверен и не работает (``alive is False``);
+        ``"slow"`` — сервер работает, но задержка >= MAX_LATENCY_MS;
+        ``None`` — сервер ещё не проверен или проверку прошёл и укладывается
+        в порог задержки.
+        """
+        if self.alive is False:
+            return "dead"
+        if self.is_too_slow:
+            return "slow"
+        return None
+
+    @property
+    def is_unusable(self) -> bool:
+        """True, если сервер мёртв или слишком медлен и подлежит удалению."""
+        return self.unusable_reason() is not None
+
     @property
     def country_label(self) -> str:
         if self.country and self.city:
@@ -157,3 +176,27 @@ class Proxy:
 
     def touch(self) -> None:
         self.last_checked = time.time()
+
+
+def partition_usable(proxies) -> tuple[list[Proxy], int, int]:
+    """Делит список на пригодные и непригодные (мёртвые/медленные) серверы.
+
+    Возвращает ``(kept, removed_dead, removed_slow)``. Непроверенные серверы
+    (``alive is None``) и живые с задержкой ниже порога остаются в ``kept``;
+    мёртвые (``alive is False``) и медленные (>= MAX_LATENCY_MS) удаляются —
+    именно их программа должна выбрасывать автоматически после проверки,
+    загрузки и при чтении кэша, чтобы список не забивался тысячами
+    бесполезных записей.
+    """
+    kept: list[Proxy] = []
+    removed_dead = 0
+    removed_slow = 0
+    for proxy in proxies:
+        reason = proxy.unusable_reason()
+        if reason == "dead":
+            removed_dead += 1
+        elif reason == "slow":
+            removed_slow += 1
+        else:
+            kept.append(proxy)
+    return kept, removed_dead, removed_slow

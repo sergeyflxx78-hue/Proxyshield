@@ -156,6 +156,13 @@ def check_many(
 
     done = 0
     finished: list[Proxy] = []
+    # Снимки состояния до проверки: если в большой партии не ответил
+    # ни один сервер, это почти наверняка упал сам проверочный endpoint
+    # или локальная сеть, а не все прокси сразу. В таком случае результаты
+    # откатываем, чтобы вызывающий код не удалил весь список как «мёртвый».
+    snapshot = {
+        id(p): (p.alive, p.latency_ms, p.exit_ip, p.anonymity, p.error) for p in items
+    }
     pool = ThreadPoolExecutor(max_workers=max(1, workers))
     try:
         pending = {pool.submit(check_proxy, p, real_ip, timeout) for p in items}
@@ -179,6 +186,11 @@ def check_many(
                     progress(done, len(items), proxy)
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
+    if len(finished) >= 10 and not any(p.alive for p in finished):
+        for proxy in finished:
+            state = snapshot.get(id(proxy))
+            if state is not None:
+                proxy.alive, proxy.latency_ms, proxy.exit_ip, proxy.anonymity, proxy.error = state
     return finished
 
 

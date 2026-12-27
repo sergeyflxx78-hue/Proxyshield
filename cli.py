@@ -17,7 +17,7 @@ import time
 
 from core.checker import check_many, enrich_countries
 from core.local_proxy import STRATEGIES, LocalProxyServer, ProxyPool
-from core.models import MAX_LATENCY_MS, Proxy
+from core.models import MAX_LATENCY_MS, Proxy, partition_usable
 from core.sources import fetch_all
 from core.store import load_proxies, load_settings, save_proxies, save_settings
 
@@ -45,6 +45,23 @@ def cmd_fetch(args) -> int:
     found = fetch_all(progress=progress)
     # Медленные серверы (задержка >= MAX_LATENCY_MS) в список не добавляются.
     proxies = [p for p in _filter(list(found.values()), args.protocol) if not p.is_too_slow]
+    if getattr(args, "check", False) and proxies:
+        # --check: серверы, не прошедшие проверку доступности/скорости,
+        # в список вообще не попадают (мёртвые и медленные удаляются сразу).
+        def check_progress(done, total, proxy):
+            mark = "OK " if proxy.alive else "ERR"
+            extra = f"{proxy.latency_ms:.0f} мс" if proxy.alive else (proxy.error or "")[:60]
+            print(f"[{done}/{total}] {mark} {proxy.protocol}://{proxy.address} {extra}")
+
+        check_many(proxies, workers=args.workers, timeout=args.timeout, progress=check_progress)
+        proxies, removed_dead, removed_slow = partition_usable(proxies)
+        save_proxies(proxies)
+        print(
+            f"Итого уникальных: {len(found)} за {time.monotonic() - started:.1f} с; "
+            f"после проверки осталось живых и быстрых: {len(proxies)} "
+            f"(удалено мёртвых: {removed_dead}, медленных ≥{MAX_LATENCY_MS} мс: {removed_slow})"
+        )
+        return 0
     save_proxies(proxies)
     print(f"Итого уникальных: {len(proxies)} за {time.monotonic() - started:.1f} с")
     return 0
@@ -69,19 +86,20 @@ def cmd_check(args) -> int:
         print(f"[{done}/{total}] {mark} {proxy.protocol}://{proxy.address} {extra}")
 
     check_many(proxies, workers=args.workers, timeout=args.timeout, progress=progress)
-    # Задержка измерена: серверы с задержкой >= MAX_LATENCY_MS в список не добавляются.
-    slow = [p for p in proxies if p.is_too_slow]
-    if slow:
-        all_proxies = [p for p in all_proxies if not p.is_too_slow]
-    alive = [p for p in proxies if p.alive and not p.is_too_slow]
+    # Программа сама удаляет мёртвые и медленные серверы из списка и кэша:
+    # после проверки в нём остаются только живые с задержкой < MAX_LATENCY_MS
+    # (и непроверенные, которых в этой партии не было).
+    kept, removed_dead, removed_slow = partition_usable(all_proxies)
+    alive = [p for p in kept if p.alive]
     if alive:
         print("Геолокация exit-IP…")
         enrich_countries(alive)
-    save_proxies(all_proxies)
+    save_proxies(kept)
     print(
         f"Готово за {time.monotonic() - started:.1f} с: "
-        f"живых {len(alive)} из {len(proxies)}"
-        + (f", удалено по задержке (≥{MAX_LATENCY_MS} мс): {len(slow)}" if slow else "")
+        f"живых {len(alive)} из {len(proxies)} проверенных; в списке осталось: {len(kept)}"
+        + (f", удалено мёртвых: {removed_dead}" if removed_dead else "")
+        + (f", удалено медленных (≥{MAX_LATENCY_MS} мс): {removed_slow}" if removed_slow else "")
     )
     return 0
 
@@ -150,6 +168,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_fetch = sub.add_parser("fetch", help="скачать прокси из открытых источников")
     p_fetch.add_argument("--protocol", choices=("http", "socks4", "socks5"))
+    p_fetch.add_argument(
+        "--check",
+        action="store_true",
+        help="проверить скачанное и не добавлять мёртвые/медленные серверы",
+    )
+    p_fetch.add_argument("--workers", type=int, default=48)
+    p_fetch.add_argument("--timeout", type=float, default=8.0)
     p_fetch.set_defaults(func=cmd_fetch)
 
     p_check = sub.add_parser("check", help="проверить прокси")

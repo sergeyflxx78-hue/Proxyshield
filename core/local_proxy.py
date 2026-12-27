@@ -17,7 +17,7 @@ import struct
 import threading
 from collections import Counter
 
-from .models import Proxy
+from .models import MAX_LATENCY_MS, Proxy
 from .resolver import is_ip, resolve
 from .upstream import open_tunnel
 
@@ -197,8 +197,25 @@ class LocalProxyServer:
                             target = host
                     return open_tunnel(p, target, port, self.connect_timeout)
 
+                started = loop.time()
                 sock = await loop.run_in_executor(None, _connect)
+                elapsed_ms = (loop.time() - started) * 1000
+                if elapsed_ms >= MAX_LATENCY_MS:
+                    # Долго отзывающийся сервер не используем: считаем отказом
+                    # (после нескольких таких — бан в пуле) и пробуем следующий.
+                    try:
+                        sock.close()
+                    except OSError:
+                        pass
+                    self.pool.report_failure(proxy)
+                    self._emit(
+                        "warn",
+                        f"Прокси {proxy.address} слишком медленный: {elapsed_ms:.0f} мс "
+                        f"(порог {MAX_LATENCY_MS} мс), пробуем следующий",
+                    )
+                    continue
                 reader, writer = await asyncio.open_connection(sock=sock)
+                proxy.latency_ms = round(elapsed_ms, 1)
                 self.pool.report_success(proxy)
                 self.connections += 1
                 self._emit("ok", f"{host}:{port} → {proxy.protocol}://{proxy.address}")

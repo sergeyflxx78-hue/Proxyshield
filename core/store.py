@@ -19,6 +19,7 @@ DEFAULT_SETTINGS = {
     "doh": True,
     "check_workers": 48,
     "check_timeout": 8,
+    "check_on_fetch": False,
     "sort_key": "latency",
     "filter": "all",
 }
@@ -55,8 +56,9 @@ def _atomic_write_json(path: Path, data) -> None:
 
 
 def save_proxies(proxies) -> None:
-    # Медленные серверы (задержка >= MAX_LATENCY_MS) в список не добавляются.
-    _atomic_write_json(proxies_path(), [p.to_dict() for p in proxies if not p.is_too_slow])
+    # Мёртвые (alive is False) и медленные (задержка >= MAX_LATENCY_MS)
+    # серверы в кэш не записываются: программа удаляет их сама.
+    _atomic_write_json(proxies_path(), [p.to_dict() for p in proxies if not p.is_unusable])
 
 
 def load_proxies() -> list[Proxy]:
@@ -76,8 +78,9 @@ def load_proxies() -> list[Proxy]:
             proxy = Proxy.from_dict(item)
         except (ValueError, TypeError, AttributeError):
             continue  # битая запись кэша не должна ронять весь список
-        # Отбрасываем медленные серверы, попавшие в старый кэш.
-        if not proxy.is_too_slow:
+        # Отбрасываем мёртвые и медленные серверы из старого кэша:
+        # так список самоочищается при следующем запуске.
+        if not proxy.is_unusable:
             proxies.append(proxy)
     return proxies
 
