@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 PROTOCOLS = ("http", "socks4", "socks5")
 
 # Серверы с задержкой не ниже этого порога в список не добавляются.
-MAX_LATENCY_MS = 1500
+MAX_LATENCY_MS = 2000
 
 PROTOCOL_LABELS = {
     "http": "HTTP",

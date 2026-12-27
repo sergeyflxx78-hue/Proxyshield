@@ -254,7 +254,7 @@ class ProxyShieldWindow(Gtk.ApplicationWindow):
         self.fetch_check_btn = Gtk.CheckButton(label="Проверять новые при загрузке")
         self.fetch_check_btn.set_tooltip_text(
             "Новые прокси из списков сразу проверяются: в список попадут только "
-            "живые и быстрые (задержка < 1500 мс), мёртвые и медленные отбрасываются. "
+            "живые и быстрые (задержка < 2000 мс), мёртвые и медленные отбрасываются. "
             "Загрузка занимает заметно больше времени"
         )
         bottom.pack_start(self.fetch_check_btn, False, False, 0)
